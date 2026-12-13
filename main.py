@@ -1308,17 +1308,24 @@ def cb_go(key):
 
 
 @safe
-def cb_start_session(day_slug, go=True):
+def cb_start_session(day_slug, go=True, extra=False):
+    """Empieza una sesión. Con extra=True (botón "Empezar otra rutina hoy") se permite una segunda
+    sesión en el mismo día, pero nunca mientras haya otra en curso o pausada."""
     d = today()
     G = gym_state(d, fresh=True)                     # se revisa contra la base, no contra la caché
-    if G["block"]:
+    if G["active"] or G["paused"] or (G["block"] and not extra):
         flash("warning", G["block"])
         bump()
         return
     if day_slug not in G["remaining"]:
         flash("warning", f'{DAY[day_slug]["name"]} ya está hecha esta semana.')
         return
-    sid = f"b2|{d}"                                  # id por fecha: imposible crear dos el mismo día
+    used = {r[0] for r in q("SELECT id FROM sessions WHERE id=? OR id LIKE ?", [f"b2|{d}", f"b2|{d}|%"])}
+    sid = f"b2|{d}"
+    k = 2
+    while sid in used:                               # segunda rutina del día: id propio, nunca pisa la anterior
+        sid = f"b2|{d}|{k}"
+        k += 1
     x("INSERT OR IGNORE INTO sessions (id, user_id, program_id, date, week_no, day_key, day_name, started_at, status, "
       "last_active_on) VALUES (?,?,?,?,?,?,?,?, 'in_progress', ?)",
       [sid, UID, PROGRAM_ID, str(d), week_number(d), day_slug, DAY[day_slug]["name"], iso(), str(d)])
@@ -2179,6 +2186,21 @@ def pending_card(p, G, prefix):
         st.caption("Hoy ya entrenaste. Podrás retomarla mañana, o terminarla así para seguir con la rotación.")
 
 
+def extra_start_button(G, prefix):
+    """Botón para empezar la siguiente rutina hoy, aunque ya hayas terminado una (p. ej. una recuperada)."""
+    if G["active"] or G["paused"] or not G["next"]:
+        return
+    nd = DAY[G["next"]]
+    st.button(f'Empezar otra rutina hoy: {nd["name"]}', type="primary", key=f"{prefix}_extra",
+              on_click=cb_start_session, args=(nd["slug"], prefix == "home", True), **btn_w("add"))
+    others = [s_ for s_ in G["remaining"] if s_ != nd["slug"]]
+    if others:
+        with st.expander("Elegir otra rutina pendiente"):
+            for s_ in others:
+                st.button(DAY[s_]["name"], key=f"{prefix}_extra_{s_}", on_click=cb_start_session,
+                          args=(s_, prefix == "home", True), **btn_w())
+
+
 def view_home():
     d, s = today(), settings()
     G = gym_state(d)
@@ -2215,10 +2237,11 @@ def view_home():
     elif t:
         nxt = DAY[G["next"]]["name"] if G["next"] else None
         if t["status"] == "finished":
-            body = (f'<div class="x-text">Mañana toca {esc(nxt)}.</div>' if nxt
+            body = (f'<div class="x-text">Lo siguiente es {esc(nxt)}.</div>' if nxt
                     else '<div class="x-text">Completaste el gym de esta semana.</div>')
             H(f'<div class="x-panel x-edge" style="--c:{t["day"]["color"]}"><div class="x-row">'
               f'<div class="x-day sm">{esc(t["day"]["name"])}</div>{tag("Hecha hoy", "ok")}</div>{body}</div>')
+            extra_start_button(G, "home")
         else:
             H(f'<div class="x-panel x-edge" style="--c:{t["day"]["color"]}"><div class="x-row">'
               f'<div class="x-day sm">{esc(t["day"]["name"])}</div>{tag("Pausada hoy", "warn")}</div>'
@@ -2650,7 +2673,8 @@ def render_done(sess, G):
           f'<div class="x-meta" style="margin-top:8px">Las subidas se confirman en la próxima sesión; la app nunca cambia '
           f'la carga sola.</div></div>')
     nxt = DAY[G["next"]]["name"] if G["next"] else None
-    st.caption(f"Mañana toca {nxt}." if nxt else "Completaste el gym de esta semana.")
+    st.caption(f"Lo siguiente es {nxt}." if nxt else "Completaste el gym de esta semana.")
+    extra_start_button(G, "gym")
     st.button("Reabrir sesión", key="reopen", on_click=cb_reopen_session, args=(sid,), **btn_w("lock_open"))
 
 
